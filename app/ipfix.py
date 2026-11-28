@@ -255,3 +255,40 @@ def set_payload_of(data: bytes) -> bytes:
     if set_id < 256:
         raise IpfixError("该报文不是数据集合")
     return data[HEADER_LEN + SET_HEADER_LEN : HEADER_LEN + set_len]
+
+
+@dataclass(frozen=True)
+class HeaderInfo:
+    """IPFIX 头 + 集合头的轻量解析结果 (供接收端按 UDP 实收登记序号)。"""
+
+    sequence: int
+    observation_domain_id: int
+    set_id: int
+    record_count: int | None  # 数据集合的记录数; 模板集合为 None (模板报文不占号)
+
+
+def peek_header(data: bytes) -> HeaderInfo | None:
+    """不抛异常地解析 IPFIX 头与集合头; 不符合本演示约定时返回 None。
+
+    与 parse_message 的区别: 这里只取序号/观察域/集合号/记录数,
+    供接收端在任何业务处理 (缺模板挂起、预算超限丢弃) 之前按实收登记。
+    """
+
+    if len(data) < HEADER_LEN + SET_HEADER_LEN:
+        return None
+    version, msg_len, _export_time, sequence, domain_id = struct.unpack_from(
+        "!HHIII", data, 0
+    )
+    if version != IPFIX_VERSION or msg_len != len(data):
+        return None
+    set_id, set_len = struct.unpack_from("!HH", data, HEADER_LEN)
+    if set_len != len(data) - HEADER_LEN:
+        return None
+    if set_id == TEMPLATE_SET_ID:
+        return HeaderInfo(sequence, domain_id, set_id, None)
+    if set_id < 256:
+        return None
+    body = set_len - SET_HEADER_LEN
+    if body <= 0 or body % RECORD_LEN != 0:
+        return None
+    return HeaderInfo(sequence, domain_id, set_id, body // RECORD_LEN)
